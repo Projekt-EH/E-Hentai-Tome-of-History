@@ -40,7 +40,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from .urlfetch import SESSION, extract_gallery_key, process_url, request_html
+from .urlfetch import check_ban, require_vote_login, SESSION, extract_gallery_key, process_url, request_html
 from .runtime_report import timed_request
 
 COMMENT_VOTE_UP = 1
@@ -254,6 +254,7 @@ def vote_comment(context: dict, comment_id: str, vote: int, session=None):
     report a single failed comment without aborting the rest of the list.
     The response is always closed after decoding; the caller's cookie session stays open.
     """
+    require_vote_login(session or SESSION)
     session = session or SESSION
 
     payload = {
@@ -270,7 +271,9 @@ def vote_comment(context: dict, comment_id: str, vote: int, session=None):
     try:
         try:
             with timed_request("Vote POST"):
+                check_ban()
                 response = session.post(context["api_url"], json=payload, timeout=12)
+                check_ban(response)
         except requests.exceptions.RequestException as exc:
             response = exc.response
             return {"error": f"request failed: {exc}"}
@@ -596,6 +599,7 @@ def downvote_comments(
             "affected_galleries": [str, ...]  # pages with at least one accepted vote
         }
     """
+    require_vote_login(session or SESSION)
     comment_ids = [str(comment_id) for comment_id in comment_ids]
     plan = [(gallery_url, comment_id) for comment_id in comment_ids]
     return _vote_plan(plan, interval, session or SESSION, sleep)
@@ -621,6 +625,7 @@ def downvote_comments_by_ids(
     The archive must have been populated by the crawler before using this entry point.
     """
     comment_ids = [str(comment_id) for comment_id in comment_ids]
+    require_vote_login(session or SESSION)
     if not comment_ids:
         return _vote_plan([], interval, session or SESSION, sleep)
     if mongo_client is None:
@@ -658,6 +663,7 @@ def downvote_comments_in_galleries(
     The summary's ``affected_galleries`` lists the pages where at least one vote was
     accepted; this is the set a caller should re-crawl after voting.
     """
+    require_vote_login(session or SESSION)
     session = session or SESSION
     if isinstance(gallery_urls, str):
         gallery_urls = [gallery_urls]

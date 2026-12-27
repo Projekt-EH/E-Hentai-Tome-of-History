@@ -1,9 +1,10 @@
 comments
 comment_edits
-venv
+*venv
 *.json
 **/*.json
 **/__pycache__
 *.zip
 .vs
 reports/
+start_ehcrawl.bat

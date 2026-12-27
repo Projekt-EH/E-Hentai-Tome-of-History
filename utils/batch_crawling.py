@@ -17,6 +17,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 import json
 
 from mongoutils import DataBuffer, get_comment_deletion_tracker
@@ -25,6 +26,23 @@ from .urlfetch import *
 from .crawl import crawl_comments
 from .result import print_single_gallery_result
 from .worker_monitor import worker, worker_output
+
+
+def active_urls(urls):
+    for item in enumerate(urls, start=1):
+        if ban_detected():
+            break
+        yield item
+
+
+@contextmanager
+def flush_on_ban(data_buffer):
+    try:
+        yield
+    except TemporaryIPBan:
+        # The executor has joined all running workers before we save partial results.
+        data_buffer.flush()
+        raise
 
 
 # ==================== Crawl orchestration ====================
@@ -65,6 +83,7 @@ def crawl_uploader_galleries(uploader_url: str, page_depth=None, max_workers=15,
     @worker
     def process_gallery(args):
         index, gallery_url = args
+        check_ban()
         key = extract_gallery_key(gallery_url)
         gallery_id = key[0] if key else None
 
@@ -95,13 +114,18 @@ def crawl_uploader_galleries(uploader_url: str, page_depth=None, max_workers=15,
         sleep_with_jitter()
         return result
 
-    with worker_output(), ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="gallery") as executor:
+    with flush_on_ban(data_buffer), worker_output(), ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="gallery") as executor:
         future_to_url = {
             executor.submit(process_gallery, (index, url)): url
-            for index, url in enumerate(gallery_urls, start=1)
+            for index, url in active_urls(gallery_urls)
         }
         for future in as_completed(future_to_url):
-            item = future.result()
+            try:
+                item = future.result()
+            except TemporaryIPBan:
+                for pending in future_to_url:
+                    pending.cancel()
+                raise
             items.append(item)
             if item["status"] == "success":
                 success += 1
@@ -175,16 +199,19 @@ def crawl_gallery_urls(urls, client, label: str = "Gallery", max_workers: int = 
 
     @worker
     def crawl_one(index, url):
+        check_ban()
         try:
             result = crawl_comments(
                 client, url, data_buffer=data_buffer, deletion_tracker=deletion_tracker
             )
+        except TemporaryIPBan:
+            raise
         except Exception as e:
             result = {"success": False, "gallery_id": None, "comments": 0, "error": str(e)}
         sleep_with_jitter()
         return index, url, result
 
-    with worker_output():
+    with flush_on_ban(data_buffer), worker_output():
         if workers == 1:
             for index, url in enumerate(urls, start=1):
                 print(f"\n{label} [{index}/{total}]: {url}")
@@ -195,10 +222,15 @@ def crawl_gallery_urls(urls, client, label: str = "Gallery", max_workers: int = 
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gallery") as executor:
                 futures = [
                     executor.submit(crawl_one, index, url)
-                    for index, url in enumerate(urls, start=1)
+                    for index, url in active_urls(urls)
                 ]
                 for future in as_completed(futures):
-                    index, url, result = future.result()
+                    try:
+                        index, url, result = future.result()
+                    except TemporaryIPBan:
+                        for pending in futures:
+                            pending.cancel()
+                        raise
                     print(f"\n{label} [{index}/{total}]: {url}")
                     print_single_gallery_result(result)
 

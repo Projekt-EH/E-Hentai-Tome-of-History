@@ -41,15 +41,15 @@ def create_session():
     session.cookies.clear()
     session.cookies.update(config_result)
 
-    retry = Retry(
+    retry = BanAwareRetry(
         total=3,
         connect=3,
         read=3,
         status=3,
         backoff_factor=0.5,
         status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset(["GET"]),
-        respect_retry_after_header=True
+        respect_retry_after_header=True,
+        allowed_methods=frozenset(["GET"])
     )
 
     adapter = HTTPAdapter(max_retries=retry)
@@ -60,7 +60,75 @@ def create_session():
 
 from .runtime_report import timed_request
 
+class BanAwareRetry(Retry):
+    def sleep(self, response=None):
+        delay = self.get_retry_after(response) if response is not None and self.respect_retry_after_header else None
+        _banned.wait(delay or self.get_backoff_time())
+        check_ban()
+
+    def increment(self, method=None, url=None, response=None, *args, **kwargs):
+        # urllib3 otherwise discards the ban body before requests can inspect it.
+        try:
+            if response is not None:
+                check_ban_text(response.data.decode("utf-8", errors="replace"))
+            check_ban()
+        except TemporaryIPBan:
+            if response is not None:
+                response.close()
+            raise
+        return super().increment(method, url, response, *args, **kwargs)
+
+
 SESSION = create_session()
+
+from threading import Event
+
+
+class TemporaryIPBan(RuntimeError):
+    pass
+
+
+_banned = Event()
+_ban_message = "Temporary IP ban; remaining tasks cancelled."
+
+
+def check_ban(response=None):
+    if response is not None:
+        check_ban_text(response.text)
+    if _banned.is_set():
+        raise TemporaryIPBan(_ban_message)
+
+
+def check_ban_text(body):
+    global _ban_message
+    if "temporarily" not in body.lower():
+        return
+    text = " ".join(re.sub(r"<[^>]+>", " ", body).split())
+    if "this ip address has been temporarily banned" not in text.lower():
+        return
+    expiry = re.search(r"The ban expires in (?:\d+ (?:hours?|minutes?|seconds?)(?:,? (?:and )?)?)+", text, re.I)
+    if expiry:
+        _ban_message = "Temporary IP ban; remaining tasks cancelled. " + expiry.group().strip()
+    _banned.set()
+    raise TemporaryIPBan(_ban_message)
+
+
+def ban_detected():
+    return _banned.is_set()
+
+
+def reset_ban():
+    global _ban_message
+    _ban_message = "Temporary IP ban; remaining tasks cancelled."
+    _banned.clear()
+
+
+def require_vote_login(session):
+    cookies = getattr(session, "cookies", {})
+    uid = str(cookies.get("ipb_member_id") or "").strip()
+    digest = str(cookies.get("ipb_pass_hash") or "").strip()
+    if not re.fullmatch(r"[0-9]+", uid) or not uid.strip("0") or not digest.strip("0"):
+        raise PermissionError("Downvoting requires a nonzero member ID and a nonempty, nonzero password hash.")
 
 # ==================== HTTP requests ====================
 def request_html(url: str,session):
@@ -69,7 +137,9 @@ def request_html(url: str,session):
     try:
         category = "Gallery GET" if extract_gallery_key(url) is not None else "Gallery list GET"
         with timed_request(category):
+            check_ban()
             response = session.get(url, timeout=12)
+            check_ban(response)
         response.raise_for_status()
         final_url = response.url
         redirected = final_url != url
@@ -133,7 +203,9 @@ def get_delay_seconds() -> float:
     return 0.650 if delay_seconds< 0.650 else delay_seconds
 
 def sleep_with_jitter():
-    time.sleep(get_delay_seconds())
+    check_ban()
+    _banned.wait(get_delay_seconds())
+    check_ban()
 
 # deprecated
 
@@ -335,7 +407,7 @@ def classify_missing_cdiv_reason(soup, url: str):
     elif extract_gallery_key(url) is None or "/g/" not in urlparse(url).path:
         reason = "not_gallery_page"
     else:
-        reason = "missing_comment_container"
+        reason = "page_structure_unrecognized"
 
     return reason, title, body_text
 

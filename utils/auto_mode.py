@@ -23,7 +23,7 @@ import random
 from datetime import datetime, timedelta
 from collections import deque
 
-from .urlfetch import sleep_with_jitter, extract_gallery_key
+from .urlfetch import TemporaryIPBan, sleep_with_jitter, extract_gallery_key
 from .batch_crawling import crawl_uploader_galleries, crawl_gallery_urls
 from .result import print_batch_crawling_report
 from .worker_monitor import release_unused_memory, report_memory
@@ -216,6 +216,8 @@ def run_auto_jobs(jobs, max_workers: int = 15, client=None, gallery_window=None)
                 run_uploader_job(job, max_workers=max_workers, client=client, gallery_filter=gallery_window.filter_urls)
             else:
                 print(f"Unsupported auto job type: {job_type}")
+        except TemporaryIPBan:
+            raise
         except Exception as e:
             print(f"Auto job failed: {e}")
         finally:
@@ -286,6 +288,9 @@ def run_auto_mode(config_path: str, max_workers: int = 15, client=None):
             if not sleep_until_or_stop(sleep_seconds, end_at):
                 print("Auto mode reached end_at. Exiting.")
                 return 0
+    except TemporaryIPBan as exc:
+        print(f"Auto mode stopped: {exc}")
+        return 1
     except KeyboardInterrupt:
         print("\nAuto mode stopped by user.")
         return 0

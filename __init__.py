@@ -80,6 +80,17 @@ def read_comment_ids():
 
 
 # ----------------- Main -----------------
+from utils.urlfetch import SESSION, TemporaryIPBan, require_vote_login, reset_ban
+
+
+def run_menu_task(mode, max_workers, mongo_client):
+    reset_ban()
+    try:
+        run_interactive_mode(mode, max_workers, mongo_client)
+    except (TemporaryIPBan, PermissionError) as exc:
+        print(exc)
+
+
 def main(max_workers=15):
     
     print(f"Parallel crawl workers: {max_workers}")
@@ -105,7 +116,7 @@ def main(max_workers=15):
 
         if mode in ('4', '6'):
             try:
-                run_interactive_mode(mode, max_workers, mongo_client)
+                run_menu_task(mode, max_workers, mongo_client)
             finally:
                 release_unused_memory()
                 if mode != '6':
@@ -114,7 +125,7 @@ def main(max_workers=15):
             labels = {'1': 'Gallery crawl', '2': 'Uploader crawl', '3': 'JSON merge', '5': 'Comment voting and re-crawl'}
             with report_run(labels[mode]):
                 try:
-                    run_interactive_mode(mode, max_workers, mongo_client)
+                    run_menu_task(mode, max_workers, mongo_client)
                 finally:
                     release_unused_memory()
                     report_memory()
@@ -158,6 +169,7 @@ def run_interactive_mode(mode, max_workers, mongo_client):
         config_path = input("\nInput auto jobs JSON path (empty=auto_jobs.json):\n> ").strip()
         run_auto_mode(config_path or get_default_auto_config_path(), client=mongo_client, max_workers=max_workers)
     elif mode == '5':
+        require_vote_login(SESSION)
         # Stage 1: galleries (optional). Stage 2: comment IDs. Then re-crawl affected.
         gallery_urls = read_gallery_urls(
             "\nStage 1/2 - Input gallery URL(s) the comments belong to, one per line.\n"
